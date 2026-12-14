@@ -479,6 +479,9 @@ footer{color:var(--mute);font-size:12px;margin-top:18px}
   const firmOf = (n) => (/^The5ers/.test(n) ? "The5ers" : /^E8/.test(n) ? "E8" : "Atlas");
   const typeOf = (n) => (n.match(/Instant Zero|Instant|Access|2-Step|1-Step/) || ["Evaluation"])[0];
   const colored = (tag, v, text) => el(tag, "pl " + (v > 0 ? "up" : v < 0 ? "down" : ""), text);
+  const stageOf = (r) => r.stage || (/Instant/.test(r.name) ? "funded" : "evaluation");
+  /* A money value with its return beside it, smaller, both in the P&L colour: "−$8,221 −1.58%". */
+  const withPct = (v, base) => { const s = colored("span", v, sgn(v)); if (base) { const p = colored("span", v, " " + pc(v / base)); p.style.fontSize = "0.62em"; p.style.fontWeight = "600"; s.append(p); } return s; };
   function pfAccounts() {
     const seen = new Set(), out = [];
     for (const r of data.rows || []) { if (!r.closed || seen.has(r.login)) continue; seen.add(r.login); out.push(r); }
@@ -498,7 +501,7 @@ footer{color:var(--mute);font-size:12px;margin-top:18px}
   }
   function pfPicked(accts) {
     const v = $("pfAcct").value;
-    return new Set(accts.filter((r) => !v || (v.startsWith("firm:") ? firmOf(r.name) === v.slice(5) : r.name === v)).map((r) => r.name));
+    return new Set(accts.filter((r) => !v || (v.startsWith("firm:") ? firmOf(r.name) === v.slice(5) : v.startsWith("stage:") ? stageOf(r) === v.slice(6) : r.name === v)).map((r) => r.name));
   }
   function svgEl(tag, attrs, parent) { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.append(e); return e; }
   function chart(box, series, kind) {
@@ -578,7 +581,7 @@ footer{color:var(--mute);font-size:12px;margin-top:18px}
     const accts = pfAccounts(), sel = $("pfAcct");
     if (!accts.length) { $("pfLede").textContent = "No trade history in this upload yet: it arrives with the next upload from the PC."; return; }
     const want = sel.value || store.get("pfAcct") || "", firms = [...new Set(accts.map((r) => firmOf(r.name)))];
-    const opts = [["", "All accounts"], ...firms.map((f) => ["firm:" + f, "All " + f]), ...accts.map((r) => [r.name, r.name])];
+    const opts = [["", "All accounts"], ["stage:funded", "All funded"], ["stage:evaluation", "All evaluation"], ...firms.map((f) => ["firm:" + f, "All " + f]), ...accts.map((r) => [r.name, r.name])];
     if (sel.options.length !== opts.length) { sel.textContent = ""; for (const [v, t] of opts) sel.append(new Option(t, v)); sel.value = opts.some((o) => o[0] === want) ? want : ""; }
     document.querySelectorAll(".pfCustom").forEach((l) => l.classList.toggle("hidden", $("pfPeriod").value !== "custom"));
     const minDay = accts.map((r) => r.start).filter(Boolean).sort()[0];
@@ -588,15 +591,22 @@ footer{color:var(--mute);font-size:12px;margin-top:18px}
     const cur = all.filter((t) => t.day >= R.a && t.day <= R.b), prev = all.filter((t) => t.day >= R.pa && t.day <= R.pb);
     const sum = (v) => v.reduce((a, t) => a + t.net, 0), net = sum(cur), wins = cur.filter((t) => t.net > 0).length;
     const cap = mine.filter((r) => (r.start || "") <= R.b).reduce((a, r) => a + (r.start_balance || 0), 0);
+    const part = (st) => { const g = mine.filter((r) => stageOf(r) === st), nm = new Set(g.map((r) => r.name));
+      return { g, net: sum(cur.filter((t) => nm.has(t.account))), cap: g.filter((r) => (r.start || "") <= R.b).reduce((a, r) => a + (r.start_balance || 0), 0) }; };
+    const FU = part("funded"), EV = part("evaluation");
     const byDay = {}; for (const t of cur) byDay[t.day] = (byDay[t.day] || 0) + t.net;
     const series = []; let cum = 0, peak = 0, dd = 0;
     for (let d = D(R.a); d <= D(R.b); d = addD(d, 1)) { const w = d.getUTCDay(); if (w === 0 || w === 6) continue; const k = iso(d), v = byDay[k] || 0; cum += v; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); series.push({ day: k, net: v, cum }); }
     const days = Object.entries(byDay).sort((a, b) => a[1] - b[1]), worst = days[0], best = days[days.length - 1];
     $("pfRange").textContent = `${fday(R.a)} – ${fday(R.b)}, ${keep.size} account${keep.size === 1 ? "" : "s"}`;
     const name = { thisweek: "This week", lastweek: "Last week", d30: "The last 30 days", month: "This month", all: "Since the first account started", custom: "The chosen dates" }[R.p];
-    $("pfLede").textContent = `${name}: ${sgn(net)} on ${cur.length} closed trade${cur.length === 1 ? "" : "s"}` + (cap ? `, ${pc(net / cap)} of the ${usd(cap)} these accounts started with.` : ".") + (cur.length ? ` ${Math.round((100 * wins) / cur.length)}% of them won.` : "");
-    const tiles = [["Net P&L", colored("span", net, sgn(net)), `${sgn(net - sum(prev))} against the ${R.n} days before (${sgn(sum(prev))})`],
-      ["Return on starting balance", cap ? colored("span", net, pc(net / cap)) : "-", "of " + usd(cap)],
+    const partTxt = (nm, P) => P.g.length ? `${nm} ${sgn(P.net)}` + (P.cap ? ` (${pc(P.net / P.cap)} of ${usd(P.cap)})` : "") : "";
+    const split = [partTxt("Funded", FU), partTxt("evaluation", EV)].filter(Boolean).join(", ");
+    $("pfLede").textContent = `${name}: ${sgn(net)} on ${cur.length} closed trade${cur.length === 1 ? "" : "s"}` + (cap ? `, ${pc(net / cap)} of the ${usd(cap)} these accounts started with.` : ".") + (FU.g.length && EV.g.length ? ` ${split}.` : "") + (cur.length ? ` ${Math.round((100 * wins) / cur.length)}% of them won.` : "");
+    const partTile = (nm, P) => [nm, P.g.length ? withPct(P.net, P.cap) : "-",
+      P.g.length ? (P.cap ? `return on ${usd(P.cap)} starting balance` : "no starting balance read") + ` · ${P.g.length} account${P.g.length === 1 ? "" : "s"}` : "none in the accounts picked"];
+    const tiles = [["Net P&L", withPct(net, cap), (cap ? `return on ${usd(cap)} · ` : "") + `${sgn(net - sum(prev))} against the ${R.n} days before`],
+      partTile("Funded", FU), partTile("Evaluation", EV),
       ["Closed trades", String(cur.length), cur.length ? `${wins} won (${Math.round((100 * wins) / cur.length)}%)` : "none closed"],
       ["Best day", best && best[1] > 0 ? colored("span", 1, sgn(best[1])) : "-", best && best[1] > 0 ? fday(best[0]) : ""],
       ["Worst day", worst && worst[1] < 0 ? colored("span", -1, sgn(worst[1])) : "-", worst && worst[1] < 0 ? fday(worst[0]) : ""],
@@ -608,7 +618,7 @@ footer{color:var(--mute);font-size:12px;margin-top:18px}
     const arows = mine.map((r) => ({ r, p: per[r.name] || { n: 0, w: 0, net: 0 }, life: sum(r.closed) })).sort((u, v) => v.p.net - u.p.net || u.r.name.localeCompare(v.r.name)).map(({ r, p, life }) => {
       const nm = el("div"); nm.append(el("div", "", r.name), el("div", "sm", r.strategy || ""));
       const ret = r.start_balance ? (r.balance - r.start_balance) / r.start_balance : 0;
-      return [nm, firmOf(r.name) + " " + typeOf(r.name), String(p.n), p.n ? Math.round((100 * p.w) / p.n) + "%" : "-", colored("span", p.net, sgn(p.net)), colored("span", life, sgn(life)), r.balance == null ? "-" : usd(r.balance), colored("span", ret, pc(ret))];
+      return [nm, firmOf(r.name) + " " + typeOf(r.name) + " · " + stageOf(r), String(p.n), p.n ? Math.round((100 * p.w) / p.n) + "%" : "-", colored("span", p.net, sgn(p.net)), colored("span", life, sgn(life)), r.balance == null ? "-" : usd(r.balance), colored("span", ret, pc(ret))];
     });
     table($("pfAccts"), ["Account", { t: "Type", hn: 1 }, "Trades", "Won", "Net in period", { t: "Net since start", hn: 1 }, "Balance", "Return since start"], arows, [0, 0, 1, 1, 1, 1, 1, 1]);
     const group = (f) => { const g = {}; for (const t of cur) { const k = f(t), p = (g[k] = g[k] || { n: 0, w: 0, net: 0 }); p.n++; p.w += t.net > 0; p.net += t.net; } return Object.entries(g).sort((a, b) => b[1].n - a[1].n).map(([k, p]) => [k, String(p.n), Math.round((100 * p.w) / p.n) + "%", colored("span", p.net, sgn(p.net)), colored("span", p.net, sgn(p.net / p.n))]); };
